@@ -39,12 +39,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_train = subparsers.add_parser(
         "train",
-        help="Train Dummy, SVM, MLP, MLP_no_dropout, PCA_MLP, and CNN models.",
+        help="Train Dummy, SVM, SVM_v2, MLP, MLP_v2, MLP_no_dropout, PCA_MLP, and CNN models.",
     )
     p_train.add_argument("--epochs", type=int, default=100)
     p_train.add_argument("--batch-size", type=int, default=32)
     p_train.add_argument(
         "--skip-cnn", action="store_true", help="Skip the slow CNN (much faster on CPU)."
+    )
+    p_train.add_argument(
+        "--svm-only",
+        action="store_true",
+        help="Train only classical baselines and SVM_v2 variants (skips TensorFlow neural models).",
     )
 
     subparsers.add_parser(
@@ -63,8 +68,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--models",
         nargs="+",
         default=None,
-        help="Subset of: SVM LogReg MLP MLP_v2 MLP_v2_site MLP_v2_site_aug",
+        help="Subset of: SVM SVM_v2 SVM_v2_site LogReg MLP MLP_v2 MLP_v2_site MLP_v2_site_aug",
     )
+
+    p_svm_diag = subparsers.add_parser(
+        "svm-diagnostics",
+        help="Run SVM overfitting audit, regularization/learning curves, permutation check, and Haufe maps.",
+    )
+    p_svm_diag.add_argument("--splits", type=int, default=5)
+    p_svm_diag.add_argument("--repeats", type=int, default=3)
+    p_svm_diag.add_argument("--top-k", type=int, default=20)
 
     p_eval = subparsers.add_parser(
         "evaluate",
@@ -74,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser(
         "site-test",
-        help="Run leave-one-site-out (LOSO) SVM generalization benchmark.",
+        help="Run leave-one-site-out (LOSO) SVM and SVM_v2 generalization benchmark.",
     )
 
     p_viz = subparsers.add_parser(
@@ -85,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_all = subparsers.add_parser(
         "run-all",
-        help="Run the full pipeline: prepare -> train -> evaluate -> site-test -> visualize.",
+        help="Run the full pipeline: prepare -> train -> evaluate -> site-test -> svm-diagnostics -> visualize.",
     )
     p_all.add_argument("--n-subjects", type=int, default=None)
     p_all.add_argument("--epochs", type=int, default=100)
@@ -109,7 +122,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.command == "train":
         from neuroconnect.train import run_train
 
-        run_train(epochs=args.epochs, batch_size=args.batch_size, skip_cnn=args.skip_cnn)
+        run_train(
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            skip_cnn=args.skip_cnn,
+            svm_only=args.svm_only,
+        )
     elif args.command == "augment":
         from neuroconnect.augment import run_augment
 
@@ -122,6 +140,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             n_repeats=args.repeats,
             n_members=args.members,
             models=tuple(args.models) if args.models else None,
+        )
+    elif args.command == "svm-diagnostics":
+        from neuroconnect.svm import run_svm_diagnostics
+
+        run_svm_diagnostics(
+            n_splits=args.splits,
+            n_repeats=args.repeats,
+            top_k=args.top_k,
         )
     elif args.command == "evaluate":
         from neuroconnect.evaluate import run_evaluate
@@ -136,10 +162,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         run_visualize(top_k=args.top_k)
     elif args.command == "run-all":
-        from neuroconnect.evaluate import run_evaluate
         from neuroconnect.augment import run_augment
+        from neuroconnect.evaluate import run_evaluate
         from neuroconnect.prepare import run_prepare
         from neuroconnect.site_test import run_site_test
+        from neuroconnect.svm import run_svm_diagnostics
         from neuroconnect.train import run_train
         from neuroconnect.visualize import run_visualize
 
@@ -148,6 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run_train(epochs=args.epochs, batch_size=args.batch_size)
         run_evaluate()
         run_site_test()
+        run_svm_diagnostics()
         run_visualize()
     else:
         parser.error(f"Unknown command: {args.command}")
