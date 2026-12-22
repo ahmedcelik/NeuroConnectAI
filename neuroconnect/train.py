@@ -29,6 +29,7 @@ from neuroconnect.features import extract_upper_triangle
 from neuroconnect.metrics import best_threshold, binary_metrics
 from neuroconnect.mlp import MLPv2Config, train_mlp_v2
 from neuroconnect.preprocessing import fit_transform_features
+from neuroconnect.svm import SVMv2Config, train_svm_v2
 
 
 def _build_mlp(tf, input_dim: int, dropout: float):
@@ -70,19 +71,18 @@ def run_train(
     epochs: int = 100,
     batch_size: int = 32,
     skip_cnn: bool = False,
+    svm_only: bool = False,
     mlp_v2_cfg: MLPv2Config | None = None,
     cnn_cfg: CNNConfig | None = None,
+    svm_v2_cfg: SVMv2Config | None = None,
     participants_path: Path = PARTICIPANTS_PATH,
     augmented_path: Path = AUGMENTED_PATH,
 ) -> pd.DataFrame:
-    """Train Dummy, SVM, MLP, MLP_v2 variants, MLP_no_dropout, PCA_MLP, CNN, CNN_2D, and BrainNetCNN.
+    """Train Dummy, SVM, SVM_v2 variants, MLP, MLP_v2 variants, MLP_no_dropout, PCA_MLP, CNN, CNN_2D, and BrainNetCNN.
 
     Decision thresholds are chosen on the validation split (Youden's J) and saved to
     ``thresholds.json``; AUC is threshold free, the other metrics use that threshold.
     """
-    import tensorflow as tf
-
-    tf.keras.utils.set_random_seed(seed)
     ensure_dirs(results_dir, models_dir)
 
     if not dataset_path.exists():
@@ -98,12 +98,7 @@ def run_train(
     scaler = StandardScaler().fit(raw_edges[tr])
     features = scaler.transform(raw_edges).astype(np.float32)
 
-    n_components = min(128, len(tr) - 1, features.shape[1])
-    pca = PCA(n_components=n_components, random_state=seed).fit(features[tr])
-    pca_features = pca.transform(features).astype(np.float32)
-
     joblib.dump(scaler, models_dir / "scaler.joblib")
-    joblib.dump(pca, models_dir / "pca.joblib")
 
     metrics: list[dict] = []
     thresholds: dict[str, float] = {}
@@ -133,6 +128,57 @@ def run_train(
             model.predict_proba(features[va])[:, 1],
         )
         joblib.dump(model, models_dir / f"{name}.joblib")
+
+    # Improved leakage-safe nested-CV Linear SVM (SVM_v2)
+    svm_cfg = svm_v2_cfg or SVMv2Config(seed=seed)
+    svm_test_s, svm_val_s, _ = train_svm_v2(
+        raw_edges,
+        y,
+        tr,
+        va,
+        te,
+        seed=seed,
+        models_dir=models_dir,
+        results_dir=results_dir,
+        cfg=svm_cfg,
+        name="SVM_v2",
+    )
+    record("SVM_v2", svm_test_s, svm_val_s)
+
+    sites = None
+    if participants_path.exists():
+        sites = pd.read_csv(participants_path)["SITE_ID"].to_numpy()
+        if len(sites) != len(y):
+            raise ValueError("participants.csv does not match dataset.npz; rerun 'prepare'.")
+        svm_site_test_s, svm_site_val_s, _ = train_svm_v2(
+            raw_edges,
+            y,
+            tr,
+            va,
+            te,
+            seed=seed,
+            models_dir=models_dir,
+            results_dir=results_dir,
+            cfg=svm_cfg,
+            name="SVM_v2_site",
+            sites=sites,
+            harmonize_sites=True,
+        )
+        record("SVM_v2_site", svm_site_test_s, svm_site_val_s)
+
+    if svm_only:
+        metrics_df = pd.DataFrame(metrics)
+        print(metrics_df.to_string(index=False))
+        return metrics_df
+
+    import tensorflow as tf
+
+    tf.keras.utils.set_random_seed(seed)
+
+    n_components = min(128, len(tr) - 1, features.shape[1])
+    pca = PCA(n_components=n_components, random_state=seed).fit(features[tr])
+    pca_features = pca.transform(features).astype(np.float32)
+    joblib.dump(pca, models_dir / "pca.joblib")
 
     neural_models = [
         ("MLP", _build_mlp(tf, features.shape[1], dropout=0.5), features),
@@ -177,10 +223,7 @@ def run_train(
     )
     record("MLP_v2", test_s, val_s)
 
-    if participants_path.exists():
-        sites = pd.read_csv(participants_path)["SITE_ID"].to_numpy()
-        if len(sites) != len(y):
-            raise ValueError("participants.csv does not match dataset.npz; rerun 'prepare'.")
+    if sites is not None:
         aug_tr = None
         if augmented_path.exists():
             aug_tr = np.load(augmented_path)["A"][tr]

@@ -38,6 +38,8 @@ ABIDE_QUALITY_CHECKED = True
 MODEL_NAMES = (
     "Dummy",
     "SVM",
+    "SVM_v2",
+    "SVM_v2_site",
     "MLP",
     "MLP_v2",
     "MLP_v2_site",

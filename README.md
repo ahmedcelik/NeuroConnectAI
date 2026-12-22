@@ -209,6 +209,50 @@ python -m neuroconnect cv                 # tekrarlı çapraz doğrulama
 
 ---
 
+## SVM İyileştirmesi ve Overfitting Önlemleri: SVM ve SVM_v2 Karşılaştırması
+
+Bu bölüm, ABIDE I (C-PAC CC200) veri seti üzerinde (`n ≈ 600–685` eğitim örneği, `p = 19.900` fonksiyonel bağlantı özniteliği) aşırı öğrenmeyi (overfitting), veri sızıntısını (data leakage) ve sınıf dengesizliği yanlılığını önlemek için geliştirilen iyileştirilmiş **`SVM_v2`** modülünü (`neuroconnect/svm.py`) özetler. Temel `SVM` karşılaştırma için korunmuştur.
+
+### Temel SVM'deki Sorunlar ve Alınan Önlemler
+
+| Sorun / Risk | Temel `SVM` | İyileştirilmiş `SVM_v2` (`neuroconnect/svm.py`) |
+| :--- | :--- | :--- |
+| Yüksek boyut / aşırı öğrenme ($p \gg n$) | Varsayılan RBF (`C=1.0`); eğitim AUC `0.999`, destek vektör oranı `%98.0` | Güçlü L2 düzenlileştirmeli **Doğrusal SVM** (tam BLAS Gram çözücü + primal ağırlık çıkarımı) |
+| Hiperparametre ve ölçekleme sızıntısı | Sabit hiperparametre, iç doğrulama yok | **Sızıntısız İç İçe Çapraz Doğrulama (Nested CV)**: `StandardScaler` her iç katta yalnızca iç-eğitim kümesine fit edilir; $C$ ızgarası (`1e-5`–`3e-3`) iç 5-katlı ROC-AUC ile seçilir |
+| Overfitting'e karşı kararlılık | Yok | Eşitlik durumunda daha küçük $C$ (daha güçlü L2 cezası) seçilir; düzenlileştirme eğrisi, öğrenme eğrisi ve karıştırılmış etiket permütasyon testiyle denetlenir |
+| Sınıf dengesizliği (%53.5 Kontrol / %46.5 ASD) | `class_weight=None` (Duyarlılık `0.543`, Özgüllük `0.777`) | `class_weight="balanced"` (Duyarlılık `0.672`, Özgüllük `0.706`) |
+| Olasılık kalibrasyonu | LIBSVM dahili `probability=True` | Eğitim içi out-of-fold **monotonik Platt kalibrasyonu** (ROC-AUC sıralamasını birebir korur) |
+| Açıklanabilirlik | RBF çekirdeğinde doğrudan yorumlanamaz | Yalnızca eğitim verisinden hesaplanan **Haufe aktivasyon örüntüleri** ($\text{Cov}(X_{\text{train}})w$) |
+
+> **Öznitelik seçimi ve PCA denemesi:** 15 katlı çapraz doğrulamada tek değişkenli Welch $t$-testi ile öznitelik eleme (`top-k = 500..5000`, AUC `0.696–0.730`) ve PCA (`64–256`, AUC `0.694`) tüm bağlantılar üzerinde güçlü L2 düzenlileştirmeli Doğrusal SVM'den (`0.751–0.759`) daha düşük performans vermiştir; çünkü ASD bağlantı farkları beynin geneline yayılmıştır ve L2 cezası gürültülü kenarları bilgi kaybı olmadan yumuşatır.
+
+### Sonuçlar (ABIDE I, $N = 856$, $p = 19.900$)
+
+| Değerlendirme | Model | Eğitim AUC | Test ROC-AUC | Eğitim–Test Farkı | Doğruluk | Macro-F1 | Duyarlılık | Özgüllük | Destek Vektör % |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 15 katlı tekrarlı CV (5×3) | Temel `SVM` (RBF, C=1) | 0.999 | 0.725 ± 0.036 | 0.274 | 0.668 | 0.658 | 0.543 | 0.777 | %98.0 |
+| 15 katlı tekrarlı CV (5×3) | **`SVM_v2` (Nested-CV Doğrusal)** | **0.985** | **0.751 ± 0.029** | **0.234** | **0.690** | **0.688** | **0.672** | **0.706** | **%87.2** |
+| 18 merkez LOSO (görülmeyen merkez) | Temel `SVM` (RBF, C=1) | — | 0.719 (min 0.487) | — | 0.654 | — | — | — | — |
+| 18 merkez LOSO (görülmeyen merkez) | **`SVM_v2` (Nested-CV Doğrusal)** | — | **0.750 (min 0.526)** | — | **0.666** | — | — | — | — |
+| Sabit test bölünmesi ($n = 129$, eşik 0.50) | Temel `SVM` | — | 0.710 [0.613, 0.799] | — | 0.674 | 0.669 | 0.583 | 0.754 | — |
+| Sabit test bölünmesi ($n = 129$, eşik 0.50) | **`SVM_v2` (Nested-CV Doğrusal)** | 0.996 | **0.778 [0.691, 0.852]** | 0.218 | **0.736** | **0.731** | **0.633** | **0.826** | %88.3 |
+
+- **Veri sızıntısı doğrulaması (Permütasyon testi):** Rastgele karıştırılmış etiketlerle çalıştırılan 5 katlı Nested CV `SVM_v2` ortalama AUC değeri **`0.520 ± 0.046`** (şans düzeyi `0.50`) çıkmıştır; ayrıca birim testleri (`tests/test_svm.py`) doğrulama/test verisinin eğitim parametrelerine sıfır etkisi olduğunu doğrular.
+- **İstatistiksel not:** 15 katlı tekrarlı CV'de `SVM_v2` tüm metriklerde (AUC `+0.026`, Macro-F1 `+0.031`, daha düşük standart sapma `±0.029`) ve 18 merkezli LOSO'da (`+0.031`, 18/18 merkezde `> 0.50`) temel `SVM`'yi tutarlı biçimde geçmiştir; muhafazakâr Nadeau-Bengio düzeltilmiş eşleştirilmiş $t$-testi $p = 0.132$ verirken sabit test bölünmesindeki şanstan yükseklik testi $p = 2.78 \times 10^{-8}$'dir. Merkez uyumlaştırma (`SVM_v2_site`, sabit test AUC `0.759`) ek kazanç getirmemiştir.
+
+### SVM Komutları ve Üretilen Çıktılar
+
+```bash
+uv run neuroconnect train --svm-only               # Dummy, SVM, SVM_v2 ve SVM_v2_site eğitimi
+uv run neuroconnect svm-diagnostics                # Overfitting grafikleri, permütasyon testi ve Haufe haritası
+uv run neuroconnect site-test                      # 18 merkezli LOSO (SVM ve SVM_v2)
+uv run neuroconnect cv --models SVM SVM_v2 LogReg  # 15 katlı tekrarlı çapraz doğrulama
+```
+
+Üretilen tanılama çıktıları: `analysis/svm_regularization_curve.png`, `analysis/svm_learning_curve.png`, `analysis/svm_overfitting_audit.png`, `analysis/svm_cv_comparison.csv`, `analysis/svm_test_evaluation.csv`, `analysis/svm_diagnostics.json`, `analysis/site_holdout_svm_v2.csv`, `analysis/confusion_SVM_v2.png`, `visualizations/svm_importance.png` ve `visualizations/svm_important_edges.csv`.
+
+---
+
 ## CNN İyileştirmesi: CNN, CNN_2D ve BrainNetCNN Karşılaştırması
 
 Bu bölüm, ABIDE I (C-PAC CC200) veri seti üzerinde temel `CNN` modelinin şans düzeyinde kalmasının nedenlerini ve bunun yerine geliştirilen iki konnektom odaklı evrişimli mimariyi (`CNN_2D` ve `BrainNetCNN`, `neuroconnect/cnn.py`) özetler. Temel `CNN` karşılaştırma için korunmuş, diğer modellerin önceden hesaplanmış çıktıları (`analysis/analysis.csv` vb.) değiştirilmemiştir.

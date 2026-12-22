@@ -41,20 +41,32 @@ def _load_inference_artifacts(scaler_path: str, model_path: str):
     return scaler, model
 
 
+@st.cache_resource
+def _load_svm_v2_artifact(model_path: str):
+    """Cache the saved leakage-safe SVM_v2 estimator across reruns."""
+    import joblib
+
+    return joblib.load(model_path)
+
+
 def _render_models_tab() -> None:
     metrics_df, source_path = _load_metrics_table()
     site_path = ANALYSIS_DIR / "site_holdout_svm.csv"
     site_df = pd.read_csv(site_path) if site_path.exists() else None
+    site_v2_path = ANALYSIS_DIR / "site_holdout_svm_v2.csv"
+    site_v2_df = pd.read_csv(site_v2_path) if site_v2_path.exists() else None
 
     if metrics_df is not None:
         best_row = metrics_df.loc[metrics_df["auc"].idxmax()]
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
         col1.metric("Best model (Test AUC)", str(best_row["model"]))
         col2.metric("Best Test ROC-AUC", f"{best_row['auc']:.3f}")
+        if site_v2_df is not None and not site_v2_df.empty:
+            col3.metric("LOSO SVM_v2 Mean AUC", f"{site_v2_df['auc'].mean():.3f}")
         if site_df is not None and not site_df.empty:
-            col3.metric("LOSO SVM Mean AUC", f"{site_df['auc'].mean():.3f}")
+            col4.metric("LOSO SVM Mean AUC", f"{site_df['auc'].mean():.3f}")
         else:
-            col3.metric("Evaluated Models", str(len(metrics_df)))
+            col4.metric("Evaluated Models", str(len(metrics_df)))
 
         st.subheader("Model Benchmark Metrics")
         st.caption(f"Source: `{source_path.name}`")
@@ -70,6 +82,19 @@ def _render_models_tab() -> None:
     if roc_path.exists():
         st.subheader("Test Set ROC Curves")
         st.image(str(roc_path), caption="ROC curves across models")
+
+    svm_diag_paths = [
+        (ANALYSIS_DIR / "svm_regularization_curve.png", "SVM_v2 Regularization & Overfitting Curve (C sweep)"),
+        (ANALYSIS_DIR / "svm_learning_curve.png", "Learning Curve: Baseline SVM vs SVM_v2"),
+        (ANALYSIS_DIR / "svm_overfitting_audit.png", "Overfitting Audit (15-Fold Repeated Stratified CV)"),
+    ]
+    available_diag = [(p, cap) for p, cap in svm_diag_paths if p.exists()]
+    if available_diag:
+        st.subheader("SVM Overfitting Diagnostics & Regularization Audit")
+        cols = st.columns(min(2, len(available_diag)))
+        for idx, (img_path, cap) in enumerate(available_diag):
+            with cols[idx % len(cols)]:
+                st.image(str(img_path), caption=cap)
 
     confusion_paths = sorted(ANALYSIS_DIR.glob("confusion_*.png"))
     if confusion_paths:
@@ -87,8 +112,12 @@ def _render_models_tab() -> None:
             with cols[idx % 2]:
                 st.image(str(img_path), caption=img_path.stem.replace("loss_", ""))
 
+    if site_v2_df is not None:
+        st.subheader("Leave-One-Site-Out (LOSO) Generalization — SVM_v2 (Nested-CV Linear)")
+        st.dataframe(site_v2_df, width="stretch", hide_index=True)
+
     if site_df is not None:
-        st.subheader("Leave-One-Site-Out (LOSO) Generalization — SVM")
+        st.subheader("Leave-One-Site-Out (LOSO) Generalization — Baseline SVM (RBF)")
         st.dataframe(site_df, width="stretch", hide_index=True)
 
     cnn_eval_path = ANALYSIS_DIR / "cnn_test_evaluation.csv"
@@ -132,13 +161,22 @@ def _render_connectivity_tab() -> None:
 
 
 def _render_explainability_tab() -> None:
+    svm_imp_img = VIZ_DIR / "svm_importance.png"
+    svm_edges_path = VIZ_DIR / "svm_important_edges.csv"
+    if svm_imp_img.exists():
+        st.subheader("SVM_v2 Neuro-Interpretable Connections (Haufe Activation Patterns)")
+        st.image(str(svm_imp_img), caption="Haufe-transformed Linear SVM patterns (training set)")
+    if svm_edges_path.exists():
+        st.dataframe(pd.read_csv(svm_edges_path), width="stretch", hide_index=True)
+
     importance_img = VIZ_DIR / "importance.png"
     if importance_img.exists():
+        st.subheader("MLP Attribution")
         st.image(str(importance_img), caption="MLP gradient × input attribution (validation set)")
 
     edges_path = VIZ_DIR / "important_edges.csv"
     if edges_path.exists():
-        st.subheader("Top Attributed ROI Connections")
+        st.subheader("Top Attributed ROI Connections (MLP)")
         st.dataframe(pd.read_csv(edges_path), width="stretch", hide_index=True)
 
     cnn_imp_img = VIZ_DIR / "cnn_importance.png"
@@ -151,7 +189,7 @@ def _render_explainability_tab() -> None:
             st.dataframe(pd.read_csv(cnn_edges_path), width="stretch", hide_index=True)
 
     st.caption(
-        "Gradient × input attribution relative to standardized zero input; "
+        "Haufe patterns and gradient × input attribution are exploratory research summaries; "
         "not causal or diagnostic evidence."
     )
 
@@ -162,16 +200,25 @@ def _render_prediction_tab() -> None:
         "ROI order are supported. Do not upload identifiable or clinical data."
     )
 
+    svm_v2_path = MODELS_DIR / "SVM_v2.joblib"
     scaler_path = MODELS_DIR / "scaler.joblib"
-    model_path = MODELS_DIR / "MLP.keras"
-    if not scaler_path.exists() or not model_path.exists():
+    mlp_path = MODELS_DIR / "MLP.keras"
+
+    available_models = []
+    if svm_v2_path.exists():
+        available_models.append("SVM_v2 (Nested-CV Linear)")
+    if scaler_path.exists() and mlp_path.exists():
+        available_models.append("MLP")
+
+    if not available_models:
         st.info(
-            "Trained model artifacts (`saved_models/scaler.joblib` and "
+            "Trained model artifacts (`saved_models/SVM_v2.joblib` or "
             "`saved_models/MLP.keras`) were not found locally. Run "
             "`neuroconnect prepare` and `neuroconnect train` first."
         )
         return
 
+    chosen_model = st.selectbox("Select trained model", available_models)
     uploaded = st.file_uploader("ROI time series (.1D or .txt)", type=["1D", "txt"])
     if uploaded is not None and st.button("Compute research score"):
         try:
@@ -183,10 +230,15 @@ def _render_prediction_tab() -> None:
             z_matrix = timeseries_to_fisher_z(timeseries)
             edge_vector = extract_upper_triangle(z_matrix)[None, :]
 
-            scaler, model = _load_inference_artifacts(str(scaler_path), str(model_path))
-            scaled = scaler.transform(edge_vector).astype(np.float32)
-            score = float(model.predict(scaled, verbose=0).ravel()[0])
-            st.metric("MLP ASD-class score (uncalibrated)", f"{score:.3f}")
+            if chosen_model.startswith("SVM_v2"):
+                svm_model = _load_svm_v2_artifact(str(svm_v2_path))
+                score = float(svm_model.predict_proba(edge_vector)[0, 1])
+                st.metric("SVM_v2 ASD-class probability (Platt-calibrated)", f"{score:.3f}")
+            else:
+                scaler, model = _load_inference_artifacts(str(scaler_path), str(mlp_path))
+                scaled = scaler.transform(edge_vector).astype(np.float32)
+                score = float(model.predict(scaled, verbose=0).ravel()[0])
+                st.metric("MLP ASD-class score (uncalibrated)", f"{score:.3f}")
         except Exception as exc:
             st.error(str(exc))
 

@@ -40,9 +40,12 @@ from neuroconnect.features import extract_upper_triangle
 from neuroconnect.metrics import best_threshold, binary_metrics, corrected_resampled_ttest
 from neuroconnect.mlp import MLPv2Config, fit_predict_ensemble, select_top_k_edges
 from neuroconnect.preprocessing import fit_transform_features
+from neuroconnect.svm import LeakageSafeLinearSVM, SVMv2Config
 
 ALL_MODELS = (
     "SVM",
+    "SVM_v2",
+    "SVM_v2_site",
     "LogReg",
     "MLP",
     "MLP_v2",
@@ -98,13 +101,12 @@ def run_cv(
     n_members: int = 3,
     seed: int = RANDOM_SEED,
     models: tuple[str, ...] | None = None,
-    reference: str = "MLP",
+    reference: str = "SVM",
     mlp_v2_cfg: MLPv2Config | None = None,
     cnn_cfg: CNNConfig | None = None,
+    svm_v2_cfg: SVMv2Config | None = None,
     prefix: str = "",
 ) -> pd.DataFrame:
-    import tensorflow as tf
-
     ensure_dirs(output_dir)
     if not dataset_path.exists():
         raise FileNotFoundError("Processed dataset not found. Run 'neuroconnect prepare' first.")
@@ -123,7 +125,7 @@ def run_cv(
     wanted = tuple(models) if models else ALL_MODELS
     skipped = []
     if sites is None:
-        skipped += [m for m in wanted if m.startswith("MLP_v2_site")]
+        skipped += [m for m in wanted if m in ("MLP_v2_site", "MLP_v2_site_aug", "SVM_v2_site")]
     if A is None:
         skipped += [m for m in wanted if m == "MLP_v2_site_aug"]
     wanted = tuple(m for m in wanted if m not in skipped)
@@ -131,6 +133,12 @@ def run_cv(
         print(f"Skipping (missing participants.csv or augmented.npz): {sorted(set(skipped))}")
     cfg = replace(mlp_v2_cfg or MLPv2Config(), n_members=n_members)
     c_cfg = replace(cnn_cfg or CNNConfig(), n_members=n_members)
+    svm_cfg = svm_v2_cfg or SVMv2Config(seed=seed)
+
+    need_tf = any(m.startswith(("MLP", "CNN", "BrainNet")) for m in wanted)
+    tf = None
+    if need_tf:
+        import tensorflow as tf  # noqa: F811
 
     splitter = RepeatedStratifiedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=seed)
     rows: list[dict] = []
@@ -143,21 +151,50 @@ def run_cv(
         n_train_sizes.append(len(tr))
         fold_seed = seed + 100 * fold
 
-        x_plain, _, _ = fit_transform_features(raw, y, tr)
+        need_plain = any(
+            m in ("SVM", "LogReg", "MLP", "MLP_v2", "CNN_2D", "BrainNetCNN") for m in wanted
+        )
+        x_plain = fit_transform_features(raw, y, tr)[0] if need_plain else None
         x_site = aug_x = aug_y = None
-        if sites is not None:
+        if sites is not None and any(m in ("MLP_v2_site", "MLP_v2_site_aug") for m in wanted):
             use_aug = A is not None and "MLP_v2_site_aug" in wanted
             x_site, aug_x, aug_y = fit_transform_features(
                 raw, y, tr, sites, A[tr] if use_aug else None
             )
 
         for name in wanted:
+            train_auc = float("nan")
             if name == "SVM":
                 m = SVC(kernel="rbf", random_state=seed).fit(x_plain[tr], y[tr])
                 val_s, test_s = m.decision_function(x_plain[va]), m.decision_function(x_plain[te])
+                train_auc = binary_metrics(y[tr], m.decision_function(x_plain[tr]), 0.0)["auc"]
+            elif name == "SVM_v2":
+                m = LeakageSafeLinearSVM(
+                    c_grid=svm_cfg.c_grid,
+                    inner_splits=svm_cfg.inner_splits,
+                    class_weight=svm_cfg.class_weight,
+                    use_l2_norm=svm_cfg.use_l2_norm,
+                    seed=fold_seed,
+                    harmonize_sites=False,
+                ).fit(raw[tr], y[tr])
+                val_s, test_s = m.decision_function(raw[va]), m.decision_function(raw[te])
+                train_auc = m.train_auc_
+            elif name == "SVM_v2_site":
+                m = LeakageSafeLinearSVM(
+                    c_grid=svm_cfg.c_grid,
+                    inner_splits=svm_cfg.inner_splits,
+                    class_weight=svm_cfg.class_weight,
+                    use_l2_norm=svm_cfg.use_l2_norm,
+                    seed=fold_seed,
+                    harmonize_sites=True,
+                ).fit(raw[tr], y[tr], sites=sites[tr])
+                val_s = m.decision_function(raw[va], sites=sites[va])
+                test_s = m.decision_function(raw[te], sites=sites[te])
+                train_auc = m.train_auc_
             elif name == "LogReg":
                 m = LogisticRegression(C=1e-3, max_iter=500).fit(x_plain[tr], y[tr])
                 val_s, test_s = m.decision_function(x_plain[va]), m.decision_function(x_plain[te])
+                train_auc = binary_metrics(y[tr], m.decision_function(x_plain[tr]), 0.0)["auc"]
             elif name == "MLP":
                 val_s, test_s = _fit_baseline_mlp(
                     tf, x_plain[tr], y[tr], x_plain[va], y[va], x_plain[te], fold_seed
@@ -200,9 +237,12 @@ def run_cv(
             default = binary_metrics(y[te], test_s, 0.5 if is_prob else 0.0)
             rows.append({
                 "fold": fold, "repeat": fold // n_splits, "model": name, **tuned,
+                "train_auc": train_auc,
                 "threshold": thr,
                 "accuracy_default_thr": default["accuracy"],
                 "macro_f1_default_thr": default["macro_f1"],
+                "sensitivity_default_thr": default["sensitivity"],
+                "specificity_default_thr": default["specificity"],
             })
         pd.DataFrame(rows).to_csv(folds_path, index=False)
         print(f"fold {fold + 1}/{n_splits * n_repeats} done in {time.time() - t0:.0f}s", flush=True)
@@ -217,8 +257,9 @@ def run_cv(
     for name in wanted:
         sub = folds[folds.model == name].sort_values("fold")
         row = {"model": name}
-        for col in ("auc", "macro_f1", "accuracy", "sensitivity", "specificity",
-                    "accuracy_default_thr", "macro_f1_default_thr"):
+        for col in ("auc", "train_auc", "macro_f1", "accuracy", "sensitivity", "specificity",
+                    "accuracy_default_thr", "macro_f1_default_thr",
+                    "sensitivity_default_thr", "specificity_default_thr"):
             row[f"{col}_mean"] = sub[col].mean()
             row[f"{col}_std"] = sub[col].std(ddof=1)
         if name != ref:
@@ -229,8 +270,9 @@ def run_cv(
     summary_df = pd.DataFrame(summary)
     summary_df.to_csv(output_dir / f"{prefix}cv_summary.csv", index=False)
     print(f"\nReference model for paired tests: {ref}")
-    show = summary_df[["model", "auc_mean", "auc_std", "accuracy_mean", "macro_f1_mean",
-                       "accuracy_default_thr_mean"] +
+    show = summary_df[["model", "auc_mean", "auc_std", "train_auc_mean",
+                       "accuracy_default_thr_mean", "macro_f1_default_thr_mean",
+                       "accuracy_mean", "macro_f1_mean"] +
                       [c for c in ("auc_diff_vs_ref", "p_vs_ref") if c in summary_df]]
     print(show.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     return summary_df
