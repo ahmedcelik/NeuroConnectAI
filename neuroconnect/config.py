@@ -35,8 +35,30 @@ ABIDE_GLOBAL_SIGNAL_REGRESSION = False
 ABIDE_DERIVATIVES = ("rois_cc200",)
 ABIDE_QUALITY_CHECKED = True
 
-MODEL_NAMES = ("Dummy", "SVM", "MLP", "MLP_v2", "MLP_v2_site", "MLP_v2_site_aug", "MLP_no_dropout", "PCA_MLP", "CNN")
-DL_MODEL_NAMES = ("MLP", "MLP_v2", "MLP_v2_site", "MLP_v2_site_aug", "MLP_no_dropout", "PCA_MLP", "CNN")
+MODEL_NAMES = (
+    "Dummy",
+    "SVM",
+    "MLP",
+    "MLP_v2",
+    "MLP_v2_site",
+    "MLP_v2_site_aug",
+    "MLP_no_dropout",
+    "PCA_MLP",
+    "CNN",
+    "CNN_2D",
+    "BrainNetCNN",
+)
+DL_MODEL_NAMES = (
+    "MLP",
+    "MLP_v2",
+    "MLP_v2_site",
+    "MLP_v2_site_aug",
+    "MLP_no_dropout",
+    "PCA_MLP",
+    "CNN",
+    "CNN_2D",
+    "BrainNetCNN",
+)
 
 
 def ensure_dirs(*paths: Path) -> None:

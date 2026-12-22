@@ -31,12 +31,26 @@ from neuroconnect.config import (
     RANDOM_SEED,
     ensure_dirs,
 )
+from neuroconnect.cnn import (
+    CNNConfig,
+    fit_predict_cnn_ensemble,
+    prepare_cnn_inputs,
+)
 from neuroconnect.features import extract_upper_triangle
 from neuroconnect.metrics import best_threshold, binary_metrics, corrected_resampled_ttest
 from neuroconnect.mlp import MLPv2Config, fit_predict_ensemble, select_top_k_edges
 from neuroconnect.preprocessing import fit_transform_features
 
-ALL_MODELS = ("SVM", "LogReg", "MLP", "MLP_v2", "MLP_v2_site", "MLP_v2_site_aug")
+ALL_MODELS = (
+    "SVM",
+    "LogReg",
+    "MLP",
+    "MLP_v2",
+    "MLP_v2_site",
+    "MLP_v2_site_aug",
+    "CNN_2D",
+    "BrainNetCNN",
+)
 
 
 def _fit_baseline_mlp(tf, x_tr, y_tr, x_va, y_va, x_te, seed):
@@ -68,6 +82,8 @@ def run_cv(
     models: tuple[str, ...] | None = None,
     reference: str = "MLP",
     mlp_v2_cfg: MLPv2Config | None = None,
+    cnn_cfg: CNNConfig | None = None,
+    prefix: str = "",
 ) -> pd.DataFrame:
     import tensorflow as tf
 
@@ -95,10 +111,11 @@ def run_cv(
     if skipped:
         print(f"Skipping (missing participants.csv or augmented.npz): {sorted(set(skipped))}")
     cfg = replace(mlp_v2_cfg or MLPv2Config(), n_members=n_members)
+    c_cfg = replace(cnn_cfg or CNNConfig(), n_members=n_members)
 
     splitter = RepeatedStratifiedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=seed)
     rows: list[dict] = []
-    folds_path = output_dir / "cv_folds.csv"
+    folds_path = output_dir / f"{prefix}cv_folds.csv"
     n_train_sizes = []
 
     for fold, (trv, te) in enumerate(splitter.split(raw, y)):
@@ -126,6 +143,15 @@ def run_cv(
                 val_s, test_s = _fit_baseline_mlp(
                     tf, x_plain[tr], y[tr], x_plain[va], y[va], x_plain[te], fold_seed
                 )
+            elif name in ("CNN_2D", "BrainNetCNN"):
+                arch = "cnn_2d" if name == "CNN_2D" else "brainnet"
+                mats, _, _ = prepare_cnn_inputs(
+                    x_plain, tr, arch=arch, reorder_rois=c_cfg.reorder_rois
+                )
+                val_s, test_s = fit_predict_cnn_ensemble(
+                    tf, arch, mats[tr], y[tr], mats[va], y[va], mats[te], fold_seed, c_cfg,
+                    name=name,
+                )
             else:
                 feats = x_plain if name == "MLP_v2" else x_site
                 edges = select_top_k_edges(feats[tr], y[tr], cfg.top_k)
@@ -137,11 +163,12 @@ def run_cv(
                     tf, xf, yf, feats[va][:, edges], y[va], feats[te][:, edges], fold_seed, cfg
                 )
 
+            is_prob = name.startswith(("MLP", "CNN", "BrainNet"))
             thr = best_threshold(
-                y[va], val_s, bounds=(0.25, 0.75) if name.startswith("MLP") else None
+                y[va], val_s, bounds=(0.25, 0.75) if is_prob else None
             )
             tuned = binary_metrics(y[te], test_s, thr)
-            default = binary_metrics(y[te], test_s, 0.5 if name.startswith("MLP") else 0.0)
+            default = binary_metrics(y[te], test_s, 0.5 if is_prob else 0.0)
             rows.append({
                 "fold": fold, "repeat": fold // n_splits, "model": name, **tuned,
                 "threshold": thr,
@@ -171,7 +198,7 @@ def run_cv(
                         "t_vs_ref": t, "p_vs_ref": p})
         summary.append(row)
     summary_df = pd.DataFrame(summary)
-    summary_df.to_csv(output_dir / "cv_summary.csv", index=False)
+    summary_df.to_csv(output_dir / f"{prefix}cv_summary.csv", index=False)
     print(f"\nReference model for paired tests: {ref}")
     show = summary_df[["model", "auc_mean", "auc_std", "accuracy_mean", "macro_f1_mean",
                        "accuracy_default_thr_mean"] +

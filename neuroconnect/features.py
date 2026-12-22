@@ -70,3 +70,46 @@ def extract_upper_triangle(matrices: np.ndarray) -> np.ndarray:
         rows, cols = upper_triangle_indices(arr.shape[1])
         return arr[:, rows, cols]
     raise ValueError(f"Expected 2D or 3D connectivity array, got shape {arr.shape}")
+
+
+def upper_triangle_to_matrix(
+    edges: np.ndarray, n_rois: int | None = None
+) -> np.ndarray:
+    """Reconstruct symmetric zero-diagonal connectivity matrices from upper-triangle edges.
+
+    Args:
+        edges: 1D array of shape ``(n_edges,)`` or 2D batch of shape ``(n_samples, n_edges)``.
+        n_rois: Optional ROI count. Inferred from ``n_edges = n_rois * (n_rois - 1) // 2`` when omitted.
+
+    Returns:
+        Symmetric ``float32`` array of shape ``(n_rois, n_rois)`` or
+        ``(n_samples, n_rois, n_rois)`` with zero diagonal.
+    """
+    arr = np.asarray(edges, dtype=np.float32)
+    if arr.ndim not in (1, 2):
+        raise ValueError(f"Expected 1D or 2D edge array, got shape {arr.shape}")
+
+    n_edges = arr.shape[-1]
+    if n_rois is None:
+        inferred = int(round((1.0 + np.sqrt(1.0 + 8.0 * n_edges)) / 2.0))
+        if inferred * (inferred - 1) // 2 != n_edges:
+            raise ValueError(f"Edge count {n_edges} does not match any square upper triangle.")
+        n_rois = inferred
+    elif n_rois * (n_rois - 1) // 2 != n_edges:
+        raise ValueError(
+            f"Edge count {n_edges} does not match n_rois={n_rois} "
+            f"(expected {n_rois * (n_rois - 1) // 2})."
+        )
+
+    rows, cols = upper_triangle_indices(n_rois)
+    if arr.ndim == 1:
+        mat = np.zeros((n_rois, n_rois), dtype=np.float32)
+        mat[rows, cols] = arr
+        mat[cols, rows] = arr
+        return mat
+
+    mats = np.zeros((arr.shape[0], n_rois, n_rois), dtype=np.float32)
+    mats[:, rows, cols] = arr
+    mats[:, cols, rows] = arr
+    return mats
+

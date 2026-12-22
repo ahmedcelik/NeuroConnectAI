@@ -39,12 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_train = subparsers.add_parser(
         "train",
-        help="Train Dummy, SVM, MLP, MLP_no_dropout, PCA_MLP, and CNN models.",
+        help="Train Dummy, SVM, MLP, MLP_v2, MLP_no_dropout, PCA_MLP, CNN, CNN_2D, and BrainNetCNN.",
     )
     p_train.add_argument("--epochs", type=int, default=100)
     p_train.add_argument("--batch-size", type=int, default=32)
     p_train.add_argument(
-        "--skip-cnn", action="store_true", help="Skip the slow CNN (much faster on CPU)."
+        "--skip-cnn", action="store_true", help="Skip the slow CNN models (much faster on CPU)."
     )
 
     subparsers.add_parser(
@@ -58,12 +58,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cv.add_argument("--splits", type=int, default=5)
     p_cv.add_argument("--repeats", type=int, default=3)
-    p_cv.add_argument("--members", type=int, default=3, help="Ensemble size of MLP_v2 per fold.")
+    p_cv.add_argument(
+        "--members", type=int, default=3, help="Ensemble size of MLP_v2 / CNN models per fold."
+    )
     p_cv.add_argument(
         "--models",
         nargs="+",
         default=None,
-        help="Subset of: SVM LogReg MLP MLP_v2 MLP_v2_site MLP_v2_site_aug",
+        help="Subset of: SVM LogReg MLP MLP_v2 MLP_v2_site MLP_v2_site_aug CNN_2D BrainNetCNN",
+    )
+    p_cv.add_argument(
+        "--prefix",
+        type=str,
+        default="",
+        help="Optional filename prefix for CV outputs (e.g. 'cnn_').",
     )
 
     p_eval = subparsers.add_parser(
@@ -71,6 +79,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compute bootstrap ROC-AUC CIs, p-values, ROC curves, and confusion matrices.",
     )
     p_eval.add_argument("--bootstrap", type=int, default=2000)
+    p_eval.add_argument(
+        "--prefix",
+        type=str,
+        default="",
+        help="Optional filename prefix for evaluation outputs (e.g. 'cnn_').",
+    )
+    p_eval.add_argument(
+        "--models",
+        nargs="+",
+        default=None,
+        help="Optional subset of models to evaluate.",
+    )
 
     subparsers.add_parser(
         "site-test",
@@ -122,11 +142,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             n_repeats=args.repeats,
             n_members=args.members,
             models=tuple(args.models) if args.models else None,
+            prefix=args.prefix,
         )
     elif args.command == "evaluate":
         from neuroconnect.evaluate import run_evaluate
 
-        run_evaluate(n_bootstrap=args.bootstrap)
+        run_evaluate(
+            n_bootstrap=args.bootstrap,
+            prefix=args.prefix,
+            models=tuple(args.models) if args.models else None,
+        )
     elif args.command == "site-test":
         from neuroconnect.site_test import run_site_test
 

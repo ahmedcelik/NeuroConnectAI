@@ -11,6 +11,7 @@ from neuroconnect.config import ROI_COUNT
 from neuroconnect.features import (
     extract_upper_triangle,
     timeseries_to_fisher_z,
+    upper_triangle_to_matrix,
     validate_roi_timeseries,
 )
 
@@ -69,6 +70,18 @@ class TestFeatureExtraction(unittest.TestCase):
         batch = extract_upper_triangle(np.stack([z, z]))
         self.assertEqual(batch.shape, (2, expected_edges))
 
+    def test_upper_triangle_to_matrix_roundtrip(self) -> None:
+        z = timeseries_to_fisher_z(self.valid_ts)
+        vec = extract_upper_triangle(z)
+        reconstructed = upper_triangle_to_matrix(vec)
+        self.assertEqual(reconstructed.shape, z.shape)
+        self.assertTrue(np.allclose(reconstructed, z, atol=1e-6))
+
+        batch_z = np.stack([z, -z])
+        batch_rec = upper_triangle_to_matrix(extract_upper_triangle(batch_z))
+        self.assertEqual(batch_rec.shape, batch_z.shape)
+        self.assertTrue(np.allclose(batch_rec, batch_z, atol=1e-6))
+
 
 class TestCLIParser(unittest.TestCase):
     def test_subcommands_parse(self) -> None:
@@ -76,7 +89,9 @@ class TestCLIParser(unittest.TestCase):
         for cmd in (
             ["download"],
             ["prepare"],
+            ["augment"],
             ["train", "--epochs", "5"],
+            ["cv", "--models", "CNN_2D", "BrainNetCNN"],
             ["evaluate", "--bootstrap", "100"],
             ["site-test"],
             ["visualize", "--top-k", "10"],

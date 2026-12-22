@@ -24,6 +24,7 @@ from neuroconnect.config import (
     THRESHOLDS_PATH,
     ensure_dirs,
 )
+from neuroconnect.cnn import CNNConfig, train_cnn_model
 from neuroconnect.features import extract_upper_triangle
 from neuroconnect.metrics import best_threshold, binary_metrics
 from neuroconnect.mlp import MLPv2Config, train_mlp_v2
@@ -70,10 +71,11 @@ def run_train(
     batch_size: int = 32,
     skip_cnn: bool = False,
     mlp_v2_cfg: MLPv2Config | None = None,
+    cnn_cfg: CNNConfig | None = None,
     participants_path: Path = PARTICIPANTS_PATH,
     augmented_path: Path = AUGMENTED_PATH,
 ) -> pd.DataFrame:
-    """Train Dummy, SVM, MLP, MLP_v2 variants, MLP_no_dropout, PCA_MLP, and CNN models.
+    """Train Dummy, SVM, MLP, MLP_v2 variants, MLP_no_dropout, PCA_MLP, CNN, CNN_2D, and BrainNetCNN.
 
     Decision thresholds are chosen on the validation split (Youden's J) and saved to
     ``thresholds.json``; AUC is threshold free, the other metrics use that threshold.
@@ -198,6 +200,25 @@ def run_train(
             print("augmented.npz not found: skipping MLP_v2_site_aug (run 'neuroconnect augment').")
     else:
         print("participants.csv not found: skipping site-harmonised MLP variants.")
+
+    if not skip_cnn:
+        c_cfg = cnn_cfg or CNNConfig(epochs=epochs, batch_size=batch_size)
+        for arch, model_name in (("cnn_2d", "CNN_2D"), ("brainnet", "BrainNetCNN")):
+            test_s, val_s = train_cnn_model(
+                tf,
+                arch,
+                features,
+                y,
+                tr,
+                va,
+                te,
+                seed,
+                models_dir,
+                results_dir,
+                c_cfg,
+                name=model_name,
+            )
+            record(model_name, test_s, val_s)
 
     metrics_df = pd.DataFrame(metrics)
     print(metrics_df.to_string(index=False))

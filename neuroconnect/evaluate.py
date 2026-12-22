@@ -74,6 +74,8 @@ def run_evaluate(
     analysis_dir: Path = ANALYSIS_DIR,
     n_bootstrap: int = 2000,
     seed: int = RANDOM_SEED,
+    prefix: str = "",
+    models: tuple[str, ...] | None = None,
 ) -> pd.DataFrame:
     """Evaluate saved test predictions and training histories."""
     ensure_dirs(analysis_dir)
@@ -86,6 +88,11 @@ def run_evaluate(
     df = pd.read_csv(predictions_path)
     y_true = df["label"].to_numpy(dtype=int)
     model_cols = [col for col in df.columns if col not in ("index", "label")]
+    if models is not None:
+        wanted = set(models)
+        model_cols = [col for col in model_cols if col in wanted]
+        if not model_cols:
+            raise ValueError(f"None of requested models {models} found in {predictions_path}.")
     thresholds_path = results_dir / "thresholds.json"
     thresholds = json.loads(thresholds_path.read_text()) if thresholds_path.exists() else {}
 
@@ -132,7 +139,7 @@ def run_evaluate(
         )
         ax_cm.set_title(f"Confusion Matrix — {name}")
         fig_cm.tight_layout()
-        fig_cm.savefig(analysis_dir / f"confusion_{name}.png", dpi=150)
+        fig_cm.savefig(analysis_dir / f"{prefix}confusion_{name}.png", dpi=150)
         plt.close(fig_cm)
 
     ax_roc.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Chance (AUC = 0.500)")
@@ -143,10 +150,11 @@ def run_evaluate(
     )
     ax_roc.legend(loc="lower right")
     fig_roc.tight_layout()
-    fig_roc.savefig(analysis_dir / "roc.png", dpi=160)
+    fig_roc.savefig(analysis_dir / f"{prefix}roc.png", dpi=160)
     plt.close(fig_roc)
 
-    for name in DL_MODEL_NAMES:
+    dl_targets = [m for m in DL_MODEL_NAMES if (models is None or m in set(models))]
+    for name in dl_targets:
         history_path = results_dir / f"{name}_history.csv"
         if not history_path.exists():
             continue
@@ -163,11 +171,12 @@ def run_evaluate(
         )
         ax_loss.legend()
         fig_loss.tight_layout()
-        fig_loss.savefig(analysis_dir / f"loss_{name}.png", dpi=150)
+        fig_loss.savefig(analysis_dir / f"{prefix}loss_{name}.png", dpi=150)
         plt.close(fig_loss)
 
     analysis_df = pd.DataFrame(rows)
-    analysis_df.to_csv(analysis_dir / "analysis.csv", index=False)
+    out_csv = f"{prefix}test_evaluation.csv" if prefix else "analysis.csv"
+    analysis_df.to_csv(analysis_dir / out_csv, index=False)
     print(analysis_df.to_string(index=False))
     return analysis_df
 
