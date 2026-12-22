@@ -209,6 +209,50 @@ python -m neuroconnect cv                 # tekrarlı çapraz doğrulama
 
 ---
 
+## CNN İyileştirmesi: CNN, CNN_2D ve BrainNetCNN Karşılaştırması
+
+Bu bölüm, ABIDE I (C-PAC CC200) veri seti üzerinde temel `CNN` modelinin şans düzeyinde kalmasının nedenlerini ve bunun yerine geliştirilen iki konnektom odaklı evrişimli mimariyi (`CNN_2D` ve `BrainNetCNN`, `neuroconnect/cnn.py`) özetler. Temel `CNN` karşılaştırma için korunmuş, diğer modellerin önceden hesaplanmış çıktıları (`analysis/analysis.csv` vb.) değiştirilmemiştir.
+
+### Temel CNN'deki Sorunlar ve Alınan Önlemler
+
+Temel `CNN`, ham (ölçeklenmemiş) $200 \times 200$ matrisi doğrudan $3 \times 3$ `Conv2D` ve `GlobalAveragePooling2D` katmanlarından geçirir. Ancak fonksiyonel bağlantı matrislerinde komşu satır/sütun indeksleri anatomik komşuluğu temsil etmediği ve küresel ortalama havuzlama tüm ROI konum bilgisini yok ettiği için model çoğunluk sınıfına çöker (AUC $\approx 0.50$).
+
+| Özellik | Temel `CNN` | `CNN_2D` (iyileştirilmiş 2B) | `BrainNetCNN` (E2E → E2N → N2G) |
+| :--- | :--- | :--- | :--- |
+| Girdi | Ham $200 \times 200$ Fisher-z matrisi | Eğitim setine fit edilmiş standartlaştırılmış matris + hiyerarşik ROI sıralaması | Eğitim setine fit edilmiş standartlaştırılmış simetrik matris (ROI sırasından bağımsız) |
+| Mimari | `Conv2D(16, 32)` → `GlobalAveragePooling2D` → `Dense(32)` | 3 blok strided `Conv2D(16, 32, 64)` → konum koruyan havuzlama → `Dense(32)` | Çapraz konnektom katmanları: `EdgeToEdge(16)` → `E2N(32)` → `N2G(32)` (Kawahara vd., 2017) |
+| Parametre sayısı | 5.889 | 74.993 | 313.953 |
+| Düzenlileştirme | Yalnızca son katmanda `Dropout(0.5)` | `BatchNorm` + `LeakyReLU` + `SpatialDropout2D(0.3)` + `L2(1e-3)` + Gaussian gürültü (`0.2`) + `Dropout(0.5)` | `BatchNorm` + `LeakyReLU` + `SpatialDropout2D(0.3)` + `L2(1e-3)` + Gaussian gürültü (`0.2`) + `Dropout(0.5)` |
+| Sınıf dengesizliği / Eğitim | Sınıf ağırlığı yok, `val_loss` erken durdurma, 1 model | Sınıf ağırlıklı kayıp, `val_auc` erken durdurma, `ReduceLROnPlateau`, 3 tohum topluluğu | Sınıf ağırlıklı kayıp, `val_auc` erken durdurma, `ReduceLROnPlateau`, 3 tohum topluluğu |
+
+Standardizasyon, hiyerarşik ROI sıralaması (yalnızca `CNN_2D` için) ve karar eşiği (Youden J) yalnızca eğitim/doğrulama katılımcılarına fit edilir; test verisine sızıntı yoktur.
+
+### Sonuçlar (ABIDE I, $N = 856$, CC200)
+
+| Değerlendirme | Model | ROC-AUC | Doğruluk | Macro-F1 | Duyarlılık | Özgüllük | İstatistiksel Test |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 15 katlı tekrarlı CV (5×3, `members=1`) | Temel `CNN` | 0.506 ± 0.057 | 0.493 | 0.444 | 0.506 | 0.483 | Referans |
+| 15 katlı tekrarlı CV (5×3, `members=1`) | `CNN_2D` | 0.543 ± 0.067 | 0.537 | 0.516 | 0.429 | 0.631 | +0.037 ($p = 0.424$) |
+| 15 katlı tekrarlı CV (5×3, `members=1`) | **`BrainNetCNN`** | **0.701 ± 0.057** | **0.637** | **0.630** | **0.648** | **0.627** | **+0.195 ($p = 5.63 \times 10^{-4}$)** |
+| Sabit test bölünmesi ($n = 129$, 3'lü topluluk) | Temel `CNN` | 0.503 [0.399, 0.603] | 0.550 | 0.510 | 0.283 | 0.783 | $p = 0.476$ |
+| Sabit test bölünmesi ($n = 129$, 3'lü topluluk) | `CNN_2D` | 0.588 [0.488, 0.690] | 0.620 | 0.588 | 0.367 | 0.841 | $p = 0.043$ |
+| Sabit test bölünmesi ($n = 129$, 3'lü topluluk) | **`BrainNetCNN`** | **0.770 [0.679, 0.846]** | **0.729** | **0.724** | **0.650** | **0.797** | **$p = 6.41 \times 10^{-8}$** |
+
+> **Yorum:** Standart $3 \times 3$ uzamsal evrişimleri iyileştirmek (`CNN_2D`) yalnızca sınırlı bir artış sağlamıştır (15 katlı CV'de +0.037 AUC, düzeltilmiş eşleştirilmiş $t$-testi $p = 0.424$). Buna karşılık bağlantı matrisinin satır/sütun topolojisi üzerinde çalışan **`BrainNetCNN`**, 15 katlı tekrarlı CV'de temel `CNN`'i **+0.195 AUC** ile istatistiksel olarak anlamlı biçimde geçmiş (Nadeau-Bengio düzeltilmiş eşleştirilmiş $t$-testi, $t = 4.44$, $p = 5.63 \times 10^{-4}$; varsayılan 0.50 eşiğinde doğruluk `0.647`, Macro-F1 `0.632`), sabit test bölünmesinde de 3'lü topluluk ile **0.770** ROC-AUC'ye ulaşmıştır.
+
+### CNN Komutları ve Üretilen Çıktılar
+
+```bash
+uv run neuroconnect train
+uv run neuroconnect evaluate --prefix cnn_ --models MLP CNN MLP_v2 CNN_2D BrainNetCNN
+uv run neuroconnect cv --models CNN CNN_2D BrainNetCNN --splits 5 --repeats 3 --members 1 --prefix cnn_
+uv run neuroconnect cnn-explain --model BrainNetCNN --top-k 20 --prefix cnn_
+```
+
+Üretilen CNN çıktıları (diğer modellerin dosyalarıyla çakışmaması için `cnn_` ön ekli): `analysis/cnn_test_evaluation.csv`, `analysis/cnn_cv_folds.csv`, `analysis/cnn_cv_summary.csv`, `analysis/cnn_roc.png`, `analysis/cnn_confusion_*.png`, `analysis/cnn_loss_*.png`, `visualizations/cnn_importance.png` ve `visualizations/cnn_important_edges.csv`.
+
+---
+
 ## Kaynaklar ve Teşekkür
 
 - Veri kaynağı: [ABIDE Preprocessed (Preprocessed Connectomes Project)](http://preprocessed-connectomes-project.github.io/abide/), [Nilearn](https://nilearn.github.io/) aracılığıyla indirilmektedir.

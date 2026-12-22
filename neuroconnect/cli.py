@@ -65,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--models",
         nargs="+",
         default=None,
-        help="Subset of: SVM LogReg MLP MLP_v2 MLP_v2_site MLP_v2_site_aug CNN_2D BrainNetCNN",
+        help="Subset of: SVM LogReg MLP MLP_v2 MLP_v2_site MLP_v2_site_aug CNN CNN_2D BrainNetCNN",
     )
     p_cv.add_argument(
         "--prefix",
@@ -102,6 +102,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Generate group difference map, gradient x input attribution, and connectogram.",
     )
     p_viz.add_argument("--top-k", type=int, default=20)
+
+    p_cnn_exp = subparsers.add_parser(
+        "cnn-explain",
+        help="Compute validation-set gradient x input edge attribution for a saved CNN ensemble.",
+    )
+    p_cnn_exp.add_argument("--model", type=str, default="BrainNetCNN")
+    p_cnn_exp.add_argument("--top-k", type=int, default=20)
+    p_cnn_exp.add_argument("--prefix", type=str, default="cnn_")
 
     p_all = subparsers.add_parser(
         "run-all",
@@ -160,6 +168,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         from neuroconnect.visualize import run_visualize
 
         run_visualize(top_k=args.top_k)
+    elif args.command == "cnn-explain":
+        from neuroconnect.cnn import run_cnn_explainability
+        from neuroconnect.config import DATASET_PATH, MODELS_DIR, VIZ_DIR
+
+        run_cnn_explainability(
+            dataset_path=DATASET_PATH,
+            models_dir=MODELS_DIR,
+            viz_dir=VIZ_DIR,
+            model_name=args.model,
+            top_k=args.top_k,
+            prefix=args.prefix,
+        )
     elif args.command == "run-all":
         from neuroconnect.evaluate import run_evaluate
         from neuroconnect.augment import run_augment

@@ -91,6 +91,20 @@ def _render_models_tab() -> None:
         st.subheader("Leave-One-Site-Out (LOSO) Generalization — SVM")
         st.dataframe(site_df, width="stretch", hide_index=True)
 
+    cnn_eval_path = ANALYSIS_DIR / "cnn_test_evaluation.csv"
+    cnn_cv_path = ANALYSIS_DIR / "cnn_cv_summary.csv"
+    cnn_roc_path = ANALYSIS_DIR / "cnn_roc.png"
+    if cnn_eval_path.exists() or cnn_cv_path.exists():
+        st.subheader("CNN & BrainNetCNN Comparison")
+        if cnn_eval_path.exists():
+            st.caption("Fixed test split (`cnn_test_evaluation.csv`)")
+            st.dataframe(pd.read_csv(cnn_eval_path), width="stretch", hide_index=True)
+        if cnn_cv_path.exists():
+            st.caption("15-fold repeated stratified CV (`cnn_cv_summary.csv`)")
+            st.dataframe(pd.read_csv(cnn_cv_path), width="stretch", hide_index=True)
+        if cnn_roc_path.exists():
+            st.image(str(cnn_roc_path), caption="CNN & BrainNetCNN Test Set ROC Curves")
+
 
 def _render_connectivity_tab() -> None:
     col1, col2 = st.columns(2)
@@ -126,6 +140,15 @@ def _render_explainability_tab() -> None:
     if edges_path.exists():
         st.subheader("Top Attributed ROI Connections")
         st.dataframe(pd.read_csv(edges_path), width="stretch", hide_index=True)
+
+    cnn_imp_img = VIZ_DIR / "cnn_importance.png"
+    cnn_edges_path = VIZ_DIR / "cnn_important_edges.csv"
+    if cnn_imp_img.exists() or cnn_edges_path.exists():
+        st.subheader("BrainNetCNN Attribution (Validation Set)")
+        if cnn_imp_img.exists():
+            st.image(str(cnn_imp_img), caption="BrainNetCNN gradient × input attribution (validation set)")
+        if cnn_edges_path.exists():
+            st.dataframe(pd.read_csv(cnn_edges_path), width="stretch", hide_index=True)
 
     st.caption(
         "Gradient × input attribution relative to standardized zero input; "

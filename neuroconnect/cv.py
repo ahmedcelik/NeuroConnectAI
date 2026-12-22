@@ -48,9 +48,27 @@ ALL_MODELS = (
     "MLP_v2",
     "MLP_v2_site",
     "MLP_v2_site_aug",
+    "CNN",
     "CNN_2D",
     "BrainNetCNN",
 )
+
+
+def _fit_baseline_cnn(tf, x_tr, y_tr, x_va, y_va, x_te, seed):
+    """The original baseline 2D CNN on raw 200x200 matrices, as in ``train.py``."""
+    from neuroconnect.train import _build_cnn
+
+    tf.keras.utils.set_random_seed(seed)
+    model = _build_cnn(tf, n_rois=x_tr.shape[1])
+    model.compile(optimizer=tf.keras.optimizers.Adam(0.001), loss="binary_crossentropy")
+    model.fit(
+        x_tr, y_tr, validation_data=(x_va, y_va), epochs=100, batch_size=32, verbose=0,
+        callbacks=[tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=10,
+                                                    restore_best_weights=True)],
+    )
+    out = model.predict(x_va, verbose=0).ravel(), model.predict(x_te, verbose=0).ravel()
+    tf.keras.backend.clear_session()
+    return out
 
 
 def _fit_baseline_mlp(tf, x_tr, y_tr, x_va, y_va, x_te, seed):
@@ -92,8 +110,9 @@ def run_cv(
         raise FileNotFoundError("Processed dataset not found. Run 'neuroconnect prepare' first.")
 
     data = np.load(dataset_path)
+    X_raw = data["X"]
     y = data["y"]
-    raw = extract_upper_triangle(data["X"])
+    raw = extract_upper_triangle(X_raw)
     sites = None
     if participants_path.exists():
         sites = pd.read_csv(participants_path)["SITE_ID"].to_numpy()
@@ -142,6 +161,16 @@ def run_cv(
             elif name == "MLP":
                 val_s, test_s = _fit_baseline_mlp(
                     tf, x_plain[tr], y[tr], x_plain[va], y[va], x_plain[te], fold_seed
+                )
+            elif name == "CNN":
+                val_s, test_s = _fit_baseline_cnn(
+                    tf,
+                    X_raw[tr][..., None],
+                    y[tr],
+                    X_raw[va][..., None],
+                    y[va],
+                    X_raw[te][..., None],
+                    fold_seed,
                 )
             elif name in ("CNN_2D", "BrainNetCNN"):
                 arch = "cnn_2d" if name == "CNN_2D" else "brainnet"

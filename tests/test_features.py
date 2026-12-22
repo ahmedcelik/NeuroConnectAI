@@ -95,6 +95,7 @@ class TestCLIParser(unittest.TestCase):
             ["evaluate", "--bootstrap", "100"],
             ["site-test"],
             ["visualize", "--top-k", "10"],
+            ["cnn-explain", "--top-k", "10"],
             ["run-all"],
         ):
             args = parser.parse_args(cmd)
