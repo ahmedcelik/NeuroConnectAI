@@ -77,43 +77,49 @@ def apply_roi_ordering(matrices: np.ndarray, order: np.ndarray) -> np.ndarray:
 
 
 def _make_edge_to_edge_layer(tf):
-    """Create the BrainNetCNN Edge-to-Edge (cross-shaped) Keras layer."""
+    """Create the BrainNetCNN Edge-to-Edge (cross-shaped) Keras layer.
+
+    Uses direct tensor contractions (``einsum``) instead of ``Conv2D((1, N))`` /
+    ``Conv2D((N, 1))``: mathematically identical, much faster on CPU, and avoids
+    the TensorFlow 2.21 Windows oneDNN OOM bug on long 1D kernels.
+    """
 
     @tf.keras.utils.register_keras_serializable(package="neuroconnect")
     class EdgeToEdge(tf.keras.layers.Layer):
-        """Cross-shaped convolution combining row (1xN) and column (Nx1) filters."""
+        """Cross-shaped connectome convolution combining row (1xN) and column (Nx1) filters."""
 
         def __init__(self, filters: int, l2: float = 1e-3, **kwargs):
             super().__init__(**kwargs)
             self.filters = int(filters)
             self.l2 = float(l2)
-            self.row_conv = None
-            self.col_conv = None
+            self.row_kernel = None
+            self.col_kernel = None
 
         def build(self, input_shape):
             n_rois = int(input_shape[1])
+            c_in = int(input_shape[-1])
             reg = tf.keras.regularizers.l2(self.l2) if self.l2 > 0 else None
-            self.row_conv = tf.keras.layers.Conv2D(
-                self.filters,
-                kernel_size=(1, n_rois),
-                padding="valid",
-                use_bias=False,
-                kernel_regularizer=reg,
-                name=f"{self.name}_row",
+            self.row_kernel = self.add_weight(
+                name="row_kernel",
+                shape=(n_rois, c_in, self.filters),
+                initializer="glorot_uniform",
+                regularizer=reg,
+                trainable=True,
             )
-            self.col_conv = tf.keras.layers.Conv2D(
-                self.filters,
-                kernel_size=(n_rois, 1),
-                padding="valid",
-                use_bias=False,
-                kernel_regularizer=reg,
-                name=f"{self.name}_col",
+            self.col_kernel = self.add_weight(
+                name="col_kernel",
+                shape=(n_rois, c_in, self.filters),
+                initializer="glorot_uniform",
+                regularizer=reg,
+                trainable=True,
             )
             super().build(input_shape)
 
         def call(self, inputs):
-            # row_out: (B, N, 1, C), col_out: (B, 1, N, C) -> broadcasts to (B, N, N, C)
-            return self.row_conv(inputs) + self.col_conv(inputs)
+            # row_out: (B, N, C), col_out: (B, N, C) -> broadcasts to (B, N, N, C)
+            row_out = tf.einsum("bijk,jko->bio", inputs, self.row_kernel)
+            col_out = tf.einsum("bijk,iko->bjo", inputs, self.col_kernel)
+            return tf.expand_dims(row_out, axis=2) + tf.expand_dims(col_out, axis=1)
 
         def get_config(self):
             config = super().get_config()
@@ -174,12 +180,10 @@ def build_brainnet_cnn(tf, n_rois: int, cfg: CNNConfig = CNNConfig()):
     x = layers.LeakyReLU(negative_slope=0.1)(x)
     x = layers.SpatialDropout2D(cfg.spatial_dropout)(x)
 
-    # E2N: Edge-to-Node row convolution -> (B, N, 1, e2n_filters)
-    x = layers.Conv2D(
-        cfg.e2n_filters,
-        kernel_size=(1, n_rois),
-        padding="valid",
-        use_bias=False,
+    # E2N: Edge-to-Node row projection -> (B, N, e2n_filters)
+    x = layers.EinsumDense(
+        "bijk,jko->bio",
+        output_shape=(n_rois, cfg.e2n_filters),
         kernel_regularizer=reg,
         name="e2n",
     )(x)
@@ -187,18 +191,15 @@ def build_brainnet_cnn(tf, n_rois: int, cfg: CNNConfig = CNNConfig()):
     x = layers.LeakyReLU(negative_slope=0.1)(x)
     x = layers.Dropout(cfg.dropout)(x)
 
-    # N2G: Node-to-Graph convolution -> (B, 1, 1, n2g_filters)
-    x = layers.Conv2D(
-        cfg.n2g_filters,
-        kernel_size=(n_rois, 1),
-        padding="valid",
-        use_bias=False,
+    # N2G: Node-to-Graph projection -> (B, n2g_filters)
+    x = layers.EinsumDense(
+        "bic,ico->bo",
+        output_shape=(cfg.n2g_filters,),
         kernel_regularizer=reg,
         name="n2g",
     )(x)
     x = layers.BatchNormalization()(x)
     x = layers.LeakyReLU(negative_slope=0.1)(x)
-    x = layers.Flatten()(x)
     x = layers.Dropout(cfg.dropout)(x)
 
     outputs = layers.Dense(1, activation="sigmoid", kernel_regularizer=reg)(x)
